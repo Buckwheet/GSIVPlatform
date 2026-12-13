@@ -27,9 +27,16 @@
   (only `/health` is public today).
 
 ## Rate limiting
-- Sliding window per authed user (keyed by token owner name), 120 req/min
-  default, applied at module mount. Keyed by authenticated user — not by
-  client-supplied headers — so it cannot be spoofed.
+- Sliding window per authed user **and module** (keyed by token owner name +
+  module prefix), applied at module mount. Keyed by authenticated user — not by
+  client-supplied headers — so it cannot be spoofed. The per-module split keeps
+  a chatty producer (the Lich publisher) from starving other modules that share
+  the same machine token.
+- Default 120 req/min. `MODULE_RATE_LIMITS` in `core/server.ts` raises the
+  **Lich** module to 600 req/min: four Lich sessions each publish state and poll
+  commands every 3s (~160 req/min) on the machine token, plus the 60s watchdog
+  timer and UI reads. At 120/min the limiter starved one publisher for 30–50s,
+  the watchdog saw it as offline, and restarted a healthy session (2026-12-13).
 - Public endpoints (`/health`) have no rate limit; keep them side-effect-free.
 
 ## Data
@@ -134,9 +141,10 @@ premium info (`lich:premium:<char>`), plus the watchdog endpoint.
 - **Command queue:** a single KV JSON array per char (no Redis lists); FIFO pop on read is the poll
   contract with the Lich publisher (single consumer per char) — acceptable for the single-instance deploy.
 - **Watchdog:** `GET /watchdog` TCP-probes `storm.gs4.game.play.net:10024` (env-overridable, 30s cache)
-  and reports per-char online from heartbeat recency. Read-only — the *script* decides restarts, gated on
-  `systemctl is-enabled` so disabled units are never started (v2's managed list = all entry.yaml chars,
-  unlike v1 which only listed actively-managed chars).
+  and reports per-char online from heartbeat recency (90s stale window — raised from 30s so a short
+  publisher stall does not make the watchdog script restart a live session). Read-only — the *script*
+  decides restarts, gated on `systemctl is-enabled` so disabled units are never started (v2's managed
+  list = all entry.yaml chars, unlike v1 which only listed actively-managed chars).
 - **Events:** publish/commands/premium emit `lich_state` / `lich_command` / `lich_premium` on the event bus
   (no new WS topics wired yet — API-only module).
 
