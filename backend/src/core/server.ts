@@ -18,6 +18,24 @@ export interface AppDeps {
   eventBus: EventBus;
 }
 
+/** Default sliding-window budget: 120 requests / 60s per token + module. */
+const DEFAULT_RATE_LIMIT = 120;
+
+/**
+ * Per-module rate-limit overrides (requests / 60s).
+ *
+ * The Lich module carries four publisher loops that each POST state and poll
+ * commands every 3s (~160 req/min total) on the shared machine token, plus the
+ * 60s watchdog timer and UI reads. With the 120/min default the sliding window
+ * starved one publisher at a time for 30-50s, so the watchdog saw the
+ * character as offline and restarted a healthy session (Fisternar/Neleourg
+ * relogs, 2026-12-13). Keep this above the publisher floor (sessions * 40/min)
+ * with headroom, but bounded.
+ */
+const MODULE_RATE_LIMITS: Readonly<Record<string, number>> = {
+  "/api/modules/lich": 600,
+};
+
 function pathMatches(pattern: string, path: string): boolean {
   const pSegs = pattern.split("/").filter(Boolean);
   const rSegs = path.split("/").filter(Boolean);
@@ -72,7 +90,15 @@ export function createApp(deps: AppDeps): Hono {
     router.use("*", bodyLimit({ maxSize: 50 * 1024 * 1024 }));
     router.use(
       "*",
-      rateLimit({ kv: deps.kv, windowMs: 60_000, max: 120, keyFn: (c) => (c.get("user") as { name: string }).name }),
+      rateLimit({
+        kv: deps.kv,
+        windowMs: 60_000,
+        max: MODULE_RATE_LIMITS[m.prefix] ?? DEFAULT_RATE_LIMIT,
+        // Per user + module, not just per user: a chatty producer on one module
+        // (e.g. Lich's continuous state publisher) must not starve every other
+        // module sharing the same machine token (see #85).
+        keyFn: (c) => `${(c.get("user") as { name: string }).name}:${m.prefix}`,
+      }),
     );
     router.use("*", scopeGuard(m));
     m.registerRoutes(router, moduleDeps);

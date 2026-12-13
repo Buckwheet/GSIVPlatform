@@ -28,8 +28,10 @@ export interface PremiumInfo {
   [key: string]: unknown;
 }
 
-/** v1 watchdog stale threshold: a char is "online" when it published within 30s. */
-export const STALE_MS = 30_000;
+/** A char is "online" when it published within 90s. Raised from 30s so a short
+ *  publisher stall (rate-limit burst, game lag) does not make the watchdog
+ *  restart a live session. */
+export const STALE_MS = 90_000;
 
 export class LichStore {
   constructor(private kv: KV) {}
